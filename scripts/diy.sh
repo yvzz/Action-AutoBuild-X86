@@ -87,7 +87,7 @@ echo "📦 添加第三方插件..."
 
 # 基础插件
 git_clone https://github.com/kongfl888/luci-app-adguardhome
-git_clone https://github.com/coffeelb/luci-app-cddns
+git_clone https://github.com/yvzz/luci-app-cloud-ddns
 # 全能推送 PushBot（替代原微信推送 luci-app-serverchan）：
 # 支持钉钉/企业微信/飞书/Telegram/Bark/PushPlus 等多渠道，本身即 tty228/luci-app-wechatpush 的演进分支
 git_clone https://github.com/zzsj0928/luci-app-pushbot
