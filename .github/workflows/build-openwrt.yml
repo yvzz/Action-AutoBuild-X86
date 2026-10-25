@@ -227,8 +227,47 @@ jobs:
           sed -i "/uci set network.lan.ipaddr/a uci set network.lan.gateway='${{ inputs.lan_gateway }}'" files/etc/uci-defaults/99-init-settings 2>/dev/null || true
           sed -i "s|uci set network.lan.netmask=.*|uci set network.lan.netmask='${{ inputs.lan_netmask }}'|" files/etc/uci-defaults/99-init-settings 2>/dev/null || true
           echo "开始编译固件..."
-          make -j$(nproc) || make -j1 V=s
+          # 编译输出 tee 到 build.log：失败时供诊断步骤提取错误（pipefail 保证 make 退出码穿透管道）
+          set -o pipefail
+          make -j$(nproc) 2>&1 | tee build.log || make -j1 V=s 2>&1 | tee -a build.log
           echo "编译完成！"
+
+      - name: Diagnose Build Failure
+        if: failure()
+        run: |
+          cd $GITHUB_WORKSPACE/openwrt
+          if [ ! -s build.log ]; then
+            echo "::error title=编译失败::build.log 为空或不存在，无错误可提取"
+            exit 0
+          fi
+          echo "build.log 大小: $(du -h build.log | cut -f1)"
+          # 错误摘要写入 job summary（Actions 页面 Summary 标签直接可读）
+          {
+            echo "## 编译错误摘要"
+            echo ""
+            echo '```'
+            grep -aE '(^|[[:space:]/])(ERROR|error):|make\[[0-9]+\]: \*\*\*|FAILED|No such file|cannot find|undefined reference|exit code' build.log | tail -60 || echo "(未匹配到常见错误模式)"
+            echo '```'
+            echo ""
+            echo "### 日志末尾 40 行"
+            echo '```'
+            tail -40 build.log
+            echo '```'
+          } >> $GITHUB_STEP_SUMMARY
+          # 关键错误行写成 annotation（check-runs annotations API 匿名可读，便于外部诊断）
+          grep -aE 'ERROR:|make\[[0-9]+\]: \*\*\*' build.log | tail -8 | while IFS= read -r line; do
+            msg=$(printf '%s' "$line" | cut -c1-480 | sed 's/%/%25/g' | tr -d '\r')
+            echo "::error title=编译错误::${msg}"
+          done
+
+      - name: Upload Build Log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ inputs.profile }}-${{ env.REPO_BRANCH || 'unknown' }}
+          path: ${{ github.workspace }}/openwrt/build.log
+          retention-days: 14
+          if-no-files-found: ignore
 
       - name: Check Space Usage
         run: |
