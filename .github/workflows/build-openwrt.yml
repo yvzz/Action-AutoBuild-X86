@@ -241,24 +241,57 @@ jobs:
             exit 0
           fi
           echo "build.log 大小: $(du -h build.log | cut -f1)"
-          # 错误摘要写入 job summary（Actions 页面 Summary 标签直接可读）
+
+          # ---- 专项错误提取（比宽泛 grep 更精准）----
+          # 1) kmod 模块缺失（kernel.mk 安装模板的真实报错行，短且明确）
+          KMOD_ERR=$(grep -a "ERROR: module" build.log | sort -u | head -10)
+          # 2) opkg 依赖/安装错误
+          OPKG_ERR=$(grep -aiE "Cannot install package|Collected errors|pkg_hash_unresolved|unsatisfied dependency|opkg_install" build.log | head -10)
+          # 3) 磁盘空间
+          DISK_ERR=$(grep -aiE "No space left|disk quota|OOM|out of memory|Killed process" build.log | head -5)
+          # 4) 通用错误行：首段（原始失败点）+ 尾段（级联失败点）
+          GENERIC_HEAD=$(grep -aE '(^|[[:space:]/])(ERROR|error):|make\[[0-9]+\]: \*\*\*|FAILED|No such file|cannot find|undefined reference' build.log | head -15)
+          GENERIC_TAIL=$(grep -aE '(^|[[:space:]/])(ERROR|error):|make\[[0-9]+\]: \*\*\*|FAILED|No such file|cannot find|undefined reference' build.log | tail -15)
+
+          # ---- 全部写入 job summary（Actions → Summary 标签页直接可读）----
           {
             echo "## 编译错误摘要"
             echo ""
+            echo "### kmod 模块缺失"
             echo '```'
-            grep -aE '(^|[[:space:]/])(ERROR|error):|make\[[0-9]+\]: \*\*\*|FAILED|No such file|cannot find|undefined reference|exit code' build.log | tail -60 || echo "(未匹配到常见错误模式)"
+            echo "${KMOD_ERR:-(无)}"
             echo '```'
-            echo ""
-            echo "### 日志末尾 40 行"
+            echo "### opkg 依赖/安装错误"
+            echo '```'
+            echo "${OPKG_ERR:-(无)}"
+            echo '```'
+            echo "### 磁盘/内存错误"
+            echo '```'
+            echo "${DISK_ERR:-(无)}"
+            echo '```'
+            echo "### 通用错误（首个失败点）"
+            echo '```'
+            echo "${GENERIC_HEAD:-(无)}"
+            echo '```'
+            echo "### 通用错误（末尾级联）"
+            echo '```'
+            echo "${GENERIC_TAIL:-(无)}"
+            echo '```'
+            echo "### 日志末尾 40 行（失败现场）"
             echo '```'
             tail -40 build.log
             echo '```'
           } >> $GITHUB_STEP_SUMMARY
-          # 关键错误行写成 annotation（check-runs annotations API 匿名可读，便于外部诊断）
-          grep -aE 'ERROR:|make\[[0-9]+\]: \*\*\*' build.log | tail -8 | while IFS= read -r line; do
-            msg=$(printf '%s' "$line" | cut -c1-480 | sed 's/%/%25/g' | tr -d '\r')
-            echo "::error title=编译错误::${msg}"
-          done
+
+          # ---- 精简合并 annotation（每步上限 10 条，合并成 4 条关键摘要，匿名 API 可读）----
+          emit() { # $1=title $2=content
+            msg=$(printf '%s' "$2" | tr '\n' '|' | tr -d '\r' | cut -c1-460 | sed 's/%/%25/g')
+            [ -n "$msg" ] && echo "::error title=$1::${msg}"
+          }
+          emit "kmod模块缺失" "$KMOD_ERR"
+          emit "opkg依赖错误" "$OPKG_ERR"
+          emit "磁盘内存错误" "$DISK_ERR"
+          emit "首个错误" "$GENERIC_HEAD"
 
       - name: Upload Build Log
         if: failure()
@@ -268,6 +301,22 @@ jobs:
           path: ${{ github.workspace }}/openwrt/build.log
           retention-days: 14
           if-no-files-found: ignore
+
+      # 失败日志传为 Release 资产：Release 资产可匿名下载，无需 token 即可离线诊断全量日志
+      - name: Publish Build Log To Release
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd $GITHUB_WORKSPACE/openwrt
+          [ -s build.log ] || { echo "build.log 不存在，跳过发布"; exit 0; }
+          TAG="buildlog-${{ inputs.branch }}-${{ inputs.profile }}"
+          echo "发布失败日志到 Release: $TAG"
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" build.log \
+            --title "编译失败日志 ${{ inputs.branch }}/${{ inputs.profile }} (run ${{ github.run_number }})" \
+            --notes "失败运行的完整编译日志（build.log），供离线诊断。对应 run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --prerelease
 
       - name: Check Space Usage
         run: |
