@@ -114,6 +114,16 @@ fi
 # VNT 虚拟组网（ucode 版，多实例 + 在线更新 + 防火墙自动放行）
 git_clone https://github.com/whzhni1/luci-app-vnt2
 
+# 修复 luci-app-vnt2 上游 bug（2026-10-21 起）：postinst/prerm/postrm 用绝对路径调用
+# vnt2-package.sh，v25.12 apk 镜像构建期 postinst 在宿主机 staging 执行，绝对路径不存在
+# → exit 127 → package/install 失败。补 $IPKG_INSTROOT 前缀：构建期指向 staging rootfs
+# （脚本第 2 行自带 [ -n IPKG_INSTROOT ] && exit 0 守卫，立即跳过），真机上为空串照常执行。
+VNT2_MK="package/luci-app-vnt2/luci-app-vnt2/Makefile"
+if [ -f "$VNT2_MK" ]; then
+    sed -i 's|^/usr/libexec/vnt2/vnt2-package\.sh|"$${IPKG_INSTROOT}"/usr/libexec/vnt2/vnt2-package.sh|' "$VNT2_MK"
+    echo "  ✅ 修复 luci-app-vnt2 postinst/prerm/postrm 的 IPKG_INSTROOT 前缀"
+fi
+
 # ============ 用户追加功能源 ============
 # NPC 内网穿透客户端 (luci-app-npc + npc)
 git_clone https://github.com/djylb/nps-openwrt
